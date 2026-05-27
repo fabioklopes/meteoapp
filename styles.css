@@ -1,0 +1,452 @@
+:root {
+    --primary-grad: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
+    --wind-grad: linear-gradient(135deg, #36d1dc 0%, #5b86e5 100%);
+    --dew-grad: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+    --cloud-grad: linear-gradient(135deg, #757f9a 0%, #d7dde8 100%);
+    --vis-grad: linear-gradient(135deg, #f7971e 0%, #ffd200 100%);
+
+    /* Cores semânticas para condições de vôo */
+    --flight-primary: #0d6efd;
+    --flight-success: #198754;
+    --flight-warning: #ffc107;
+    --flight-danger:  #dc3545;
+}
+
+body {
+    background: #eef2f7;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    min-height: 100vh;
+    font-size: 14px;
+}
+
+.bg-gradient-primary {
+    background: var(--primary-grad);
+}
+
+/* ========================================================
+   Logo CodeON (fundo sutil, click = modal)
+   ======================================================== */
+.navbar-logo-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255,255,255,.12);
+    border: 1px solid rgba(255,255,255,.18);
+    padding: 3px 6px;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: transform .15s ease, background .15s ease, box-shadow .15s ease;
+    backdrop-filter: blur(2px);
+}
+.navbar-logo-link:hover,
+.navbar-logo-link:focus {
+    transform: scale(1.05);
+    background: rgba(255,255,255,.22);
+    box-shadow: 0 2px 8px rgba(0,0,0,.25);
+    outline: none;
+}
+.navbar-logo {
+    height: 36px;
+    width: auto;
+    display: block;
+    /* mistura sutilmente: white do PNG fica translúcido com o gradiente */
+    mix-blend-mode: multiply;
+    filter: brightness(1.2) contrast(1.05);
+}
+@media (max-width: 576px) {
+    .navbar-logo { height: 28px; }
+}
+
+.codeon-modal-logo {
+    max-width: 150px;
+    width: 100%;
+    height: auto;
+}
+
+/* ========================================================
+   Barra de controles
+   ======================================================== */
+.control-bar .btn {
+    font-weight: 600;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.12);
+    transition: transform .15s ease;
+    white-space: nowrap;
+}
+.control-bar .btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+}
+@media (max-width: 575.98px) {
+    .control-bar .btn .btn-text { display: none; }
+    .control-bar .btn i { margin-right: 0; font-size: 1.1rem; }
+    .control-bar .btn { padding: .5rem; }
+    /* mantém texto do botão GPS e Atualizar nos cantos */
+    .control-bar #btnGps .btn-text,
+    .control-bar #btnRefresh .btn-text { display: inline; }
+}
+
+/* ========================================================
+   Sugestões de localização
+   ======================================================== */
+.location-suggestions {
+    position: absolute;
+    top: 100%;
+    left: 12px;
+    right: 12px;
+    background: #fff;
+    border: 1px solid #ced4da;
+    border-radius: 0 0 8px 8px;
+    box-shadow: 0 6px 16px rgba(0,0,0,.18);
+    max-height: 260px;
+    overflow-y: auto;
+    z-index: 1040;
+    margin-top: 2px;
+}
+.location-suggestions .suggestion-item {
+    padding: .5rem .75rem;
+    cursor: pointer;
+    border-bottom: 1px solid #f0f0f0;
+    font-size: .85rem;
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+}
+.location-suggestions .suggestion-item:last-child { border-bottom: 0; }
+.location-suggestions .suggestion-item:hover,
+.location-suggestions .suggestion-item.active {
+    background: #eef4ff;
+}
+.location-suggestions .suggestion-item i {
+    color: #2a5298;
+    flex-shrink: 0;
+}
+.location-suggestions .suggestion-empty {
+    padding: .75rem;
+    text-align: center;
+    color: #6c757d;
+    font-size: .85rem;
+}
+
+/* ========================================================
+   Banner de Condições de Vôo
+   ======================================================== */
+.flight-banner {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    padding: .75rem 1rem;
+    border-radius: 12px;
+    color: #fff;
+    margin-bottom: .75rem;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.15);
+    position: relative;
+    overflow: hidden;
+}
+.flight-banner.level-primary { background: linear-gradient(135deg, #0d6efd 0%, #4dabf7 100%); }
+.flight-banner.level-success { background: linear-gradient(135deg, #198754 0%, #20c997 100%); }
+.flight-banner.level-warning { background: linear-gradient(135deg, #ffc107 0%, #ff922b 100%); color: #2c2c2c; }
+.flight-banner.level-danger  { background: linear-gradient(135deg, #dc3545 0%, #b02a37 100%); animation: pulse-danger 2s infinite; }
+
+@keyframes pulse-danger {
+    0%, 100% { box-shadow: 0 4px 14px rgba(220,53,69,.4); }
+    50%      { box-shadow: 0 4px 24px rgba(220,53,69,.9); }
+}
+
+.flight-banner-icon {
+    font-size: 2rem;
+    flex-shrink: 0;
+    opacity: .9;
+}
+.flight-banner-content {
+    flex: 1;
+    min-width: 0;
+}
+.flight-banner-title {
+    font-size: 1.05rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: .5px;
+    line-height: 1.1;
+}
+.flight-banner-subtitle {
+    font-size: .8rem;
+    opacity: .95;
+    margin-top: 2px;
+}
+.flight-banner-list {
+    margin: .35rem 0 0 0;
+    padding-left: 1.1rem;
+    font-size: .75rem;
+    opacity: .95;
+    list-style-type: '⚠ ';
+}
+.flight-banner-list:empty { display: none; }
+.flight-banner-list li { margin-bottom: 2px; }
+.flight-banner-badge {
+    font-size: .7rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    background: rgba(255,255,255,.25);
+    border: 1px solid rgba(255,255,255,.45);
+    padding: .25rem .5rem;
+    border-radius: 6px;
+    flex-shrink: 0;
+    letter-spacing: 1px;
+}
+
+@media (max-width: 575.98px) {
+    .flight-banner { padding: .6rem .75rem; gap: .5rem; }
+    .flight-banner-icon { font-size: 1.5rem; }
+    .flight-banner-title { font-size: .9rem; }
+    .flight-banner-subtitle { font-size: .72rem; }
+    .flight-banner-list { font-size: .7rem; }
+    .flight-banner-badge { font-size: .6rem; padding: .15rem .35rem; }
+}
+
+/* ========================================================
+   Cards de métrica (menores, mobile-first)
+   ======================================================== */
+.metric-card {
+    border-radius: 10px;
+    color: #fff;
+    padding: .6rem .75rem;
+    box-shadow: 0 3px 10px rgba(0,0,0,0.1);
+    height: 100%;
+    position: relative;
+    overflow: hidden;
+}
+.metric-card .metric-icon {
+    font-size: 1.5rem;
+    opacity: .3;
+    position: absolute;
+    top: 6px;
+    right: 10px;
+}
+.metric-card .metric-label {
+    font-size: .7rem;
+    text-transform: uppercase;
+    letter-spacing: .8px;
+    opacity: .9;
+    font-weight: 600;
+}
+.metric-card .metric-value {
+    font-size: 1.5rem;
+    font-weight: 700;
+    line-height: 1.1;
+    margin-top: 2px;
+}
+.metric-card .metric-value small {
+    font-size: .75rem;
+    font-weight: 500;
+    margin-left: 3px;
+    opacity: .85;
+}
+.metric-card .metric-sub {
+    font-size: .7rem;
+    opacity: .9;
+    margin-top: 2px;
+    line-height: 1.2;
+}
+
+@media (min-width: 768px) {
+    .metric-card { padding: .85rem 1rem; }
+    .metric-card .metric-value { font-size: 1.9rem; }
+    .metric-card .metric-label { font-size: .8rem; }
+    .metric-card .metric-sub { font-size: .78rem; }
+    .metric-card .metric-icon { font-size: 1.9rem; }
+}
+
+.card-wind   { background: var(--wind-grad); }
+.card-dew    { background: var(--dew-grad); }
+.card-clouds { background: var(--cloud-grad); color: #2c3e50; }
+.card-vis    { background: var(--vis-grad); color: #2c3e50; }
+
+/* ========================================================
+   Painéis
+   ======================================================== */
+.panel-card {
+    background: #fff;
+    border-radius: 12px;
+    padding: .75rem;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.07);
+}
+.panel-title {
+    font-size: .9rem;
+    font-weight: 700;
+    color: #1e3c72;
+    margin-bottom: .6rem;
+    border-bottom: 2px solid #eef2f7;
+    padding-bottom: .35rem;
+}
+@media (min-width: 768px) {
+    .panel-card { padding: 1rem; }
+    .panel-title { font-size: 1rem; }
+}
+
+/* ========================================================
+   Bússola (com setas)
+   ======================================================== */
+.compass-wrapper {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 6px 0;
+}
+.compass {
+    width: 180px;
+    height: 180px;
+    border-radius: 50%;
+    background: radial-gradient(circle at center, #fff 0%, #e9eef5 70%, #cdd6e3 100%);
+    border: 4px solid #2a5298;
+    position: relative;
+    box-shadow: inset 0 0 20px rgba(0,0,0,0.1), 0 4px 12px rgba(0,0,0,0.15);
+}
+@media (min-width: 576px) {
+    .compass { width: 200px; height: 200px; }
+}
+.compass-ring {
+    position: absolute;
+    inset: 0;
+}
+.cardinal {
+    position: absolute;
+    font-weight: 700;
+    color: #1e3c72;
+    font-size: 1rem;
+}
+.cardinal.n { top: 4px;    left: 50%; transform: translateX(-50%); color: #c0392b; }
+.cardinal.s { bottom: 4px; left: 50%; transform: translateX(-50%); }
+.cardinal.e { right: 6px;  top: 50%;  transform: translateY(-50%); }
+.cardinal.w { left: 6px;   top: 50%;  transform: translateY(-50%); }
+
+.compass-needle {
+    position: absolute;
+    inset: 0;
+    transition: transform .8s cubic-bezier(.2, .8, .2, 1);
+    transform: rotate(0deg);
+}
+
+/* Setas (origem e destino do vento) */
+.needle-arrow {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+.needle-from {
+    top: 14px;
+    height: 42%;
+}
+.needle-to {
+    bottom: 14px;
+    height: 42%;
+}
+.arrow-shaft {
+    flex: 1;
+    width: 6px;
+    border-radius: 3px;
+}
+.arrow-head {
+    width: 0;
+    height: 0;
+    border-left: 9px solid transparent;
+    border-right: 9px solid transparent;
+}
+/* Origem do vento — vermelha, ponta para cima (apontando para de onde vem) */
+.needle-from .arrow-shaft {
+    background: linear-gradient(to bottom, #c0392b, #e74c3c);
+    box-shadow: 0 0 6px rgba(192,57,43,.6);
+}
+.arrow-head-from {
+    border-bottom: 14px solid #c0392b;
+    margin-bottom: -2px;
+    order: -1;
+    filter: drop-shadow(0 0 3px rgba(192,57,43,.6));
+}
+/* Destino do vento — azul, ponta para baixo (apontando para onde vai) */
+.needle-to .arrow-shaft {
+    background: linear-gradient(to top, #2980b9, #3498db);
+    box-shadow: 0 0 6px rgba(41,128,185,.6);
+}
+.arrow-head-to {
+    border-top: 14px solid #2980b9;
+    margin-top: -2px;
+    filter: drop-shadow(0 0 3px rgba(41,128,185,.6));
+    align-self: center;
+}
+
+.compass-center {
+    position: absolute;
+    top: 50%; left: 50%;
+    width: 16px; height: 16px;
+    background: #1e3c72;
+    border: 3px solid #fff;
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+    box-shadow: 0 2px 6px rgba(0,0,0,.3);
+    z-index: 2;
+}
+
+/* ========================================================
+   Tabela de Detalhamento
+   ======================================================== */
+#detailsTable .flight-condition-row td {
+    text-align: center;
+    font-weight: 700;
+    font-size: .95rem;
+    text-transform: uppercase;
+    letter-spacing: .5px;
+    padding: .65rem .5rem;
+}
+.flight-condition-row.level-primary { background: var(--flight-primary) !important; color: #fff; }
+.flight-condition-row.level-success { background: var(--flight-success) !important; color: #fff; }
+.flight-condition-row.level-warning { background: var(--flight-warning) !important; color: #2c2c2c; }
+.flight-condition-row.level-danger  { background: var(--flight-danger)  !important; color: #fff; }
+
+@media (max-width: 575.98px) {
+    #detailsTable .flight-condition-row td { font-size: .8rem; }
+    .table-sm { font-size: .78rem; }
+}
+
+/* Charts containers */
+canvas { max-width: 100%; }
+
+/* Animations */
+@keyframes pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(13,110,253,.5); }
+    50%      { box-shadow: 0 0 0 10px rgba(13,110,253,0); }
+}
+.btn-pulse {
+    animation: pulse 1.6s infinite;
+}
+
+/* Status box */
+#statusBox.fade-out {
+    opacity: 0;
+    transition: opacity .4s ease;
+}
+
+/* Loading spinner overlay */
+.loading-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,.5);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    z-index: 1050;
+    color: #fff;
+    font-size: 1.1rem;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+/* Print/Screenshot mode */
+.no-shadow-during-capture .metric-card,
+.no-shadow-during-capture .panel-card,
+.no-shadow-during-capture .flight-banner {
+    box-shadow: none !important;
+}
+.no-shadow-during-capture .flight-banner { animation: none !important; }

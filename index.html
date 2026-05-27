@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MeteoApp - Monitor Meteorológico</title>
+
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.2/font/bootstrap-icons.css" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div id="captureArea">
+        <nav class="navbar navbar-dark bg-gradient-primary shadow-sm">
+            <div class="container-fluid">
+                <span class="navbar-brand mb-0 h1">
+                    <i class="bi bi-cloud-sun-fill"></i> MeteoApp
+                </span>
+                <div class="d-flex align-items-center gap-2">
+                    <span class="text-light small d-none d-md-inline" id="lastUpdate">Aguardando dados...</span>
+                    <button type="button" id="btnCodeOn" class="navbar-logo-link" title="Sobre o MeteoApp">
+                        <img src="codeon.png" alt="CodeON Softwares" class="navbar-logo">
+                    </button>
+                </div>
+            </div>
+        </nav>
+
+        <div class="container-fluid py-2">
+            <!-- Barra de controles -->
+            <div class="row g-2 mb-2 control-bar" id="controlBar">
+                <div class="col-6 col-md-auto">
+                    <button id="btnGps" class="btn btn-primary btn-sm w-100">
+                        <i class="bi bi-geo-alt-fill"></i> <span class="btn-text">Capturar GPS</span>
+                    </button>
+                </div>
+                <div class="col-6 col-md-auto">
+                    <button id="btnRefresh" class="btn btn-success btn-sm w-100" disabled>
+                        <i class="bi bi-arrow-clockwise"></i> <span class="btn-text">Atualizar</span>
+                    </button>
+                </div>
+                <div class="col-12 col-md-auto">
+                    <button id="btnScreenshot" class="btn btn-warning btn-sm w-100">
+                        <i class="bi bi-camera-fill"></i> <span class="btn-text d-md-none">Compartilhar</span>
+                    </button>
+                </div>
+                <div class="col-12 col-md ms-md-auto position-relative">
+                    <div class="input-group input-group-sm">
+                        <span class="input-group-text bg-dark text-light border-0">
+                            <i class="bi bi-pin-map-fill"></i>
+                        </span>
+                        <input type="text" id="locationDisplay" class="form-control form-control-sm"
+                               placeholder="GPS, cidade, CEP ou endereço..." autocomplete="off">
+                        <button id="btnLocationClear" type="button" class="btn btn-outline-secondary" title="Limpar">
+                            <i class="bi bi-x-lg"></i>
+                        </button>
+                    </div>
+                    <div id="locationSuggestions" class="location-suggestions" hidden></div>
+                </div>
+            </div>
+
+            <!-- Aviso/Status -->
+            <div id="statusBox" class="alert alert-info py-2 small" role="alert">
+                <i class="bi bi-info-circle-fill"></i> Clique em <strong>Capturar GPS</strong> ou digite um local/CEP no campo acima para iniciar.
+            </div>
+
+            <!-- Banner de Condições de Vôo -->
+            <div id="flightBanner" class="flight-banner" style="display:none;">
+                <div class="flight-banner-icon"><i class="bi bi-airplane-engines-fill"></i></div>
+                <div class="flight-banner-content">
+                    <div class="flight-banner-title" id="flightBannerTitle">--</div>
+                    <div class="flight-banner-subtitle" id="flightBannerSubtitle">--</div>
+                    <ul class="flight-banner-list" id="flightBannerList"></ul>
+                </div>
+                <div class="flight-banner-badge" id="flightBannerBadge">--</div>
+            </div>
+
+            <!-- Cards de Resumo (compactos) -->
+            <div class="row g-2 mb-2" id="summaryCards" style="display:none;">
+                <div class="col-6 col-md-3">
+                    <div class="metric-card card-wind">
+                        <div class="metric-icon"><i class="bi bi-wind"></i></div>
+                        <div class="metric-label">Vento</div>
+                        <div class="metric-value"><span id="windSpeedVal">--</span><small>km/h</small></div>
+                        <div class="metric-sub" id="windBeaufort">--</div>
+                    </div>
+                </div>
+                <div class="col-6 col-md-3">
+                    <div class="metric-card card-dew">
+                        <div class="metric-icon"><i class="bi bi-droplet-half"></i></div>
+                        <div class="metric-label">Pt. Orvalho</div>
+                        <div class="metric-value"><span id="dewPointVal">--</span><small>°C</small></div>
+                        <div class="metric-sub" id="dewComfort">--</div>
+                    </div>
+                </div>
+                <div class="col-6 col-md-3">
+                    <div class="metric-card card-clouds">
+                        <div class="metric-icon"><i class="bi bi-clouds-fill"></i></div>
+                        <div class="metric-label">Nuvens</div>
+                        <div class="metric-value"><span id="cloudVal">--</span><small>%</small></div>
+                        <div class="metric-sub" id="cloudDesc">--</div>
+                    </div>
+                </div>
+                <div class="col-6 col-md-3">
+                    <div class="metric-card card-vis">
+                        <div class="metric-icon"><i class="bi bi-eye-fill"></i></div>
+                        <div class="metric-label">Visibilidade</div>
+                        <div class="metric-value"><span id="visVal">--</span><small>km</small></div>
+                        <div class="metric-sub" id="visDesc">--</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Painel Principal -->
+            <div class="row g-2" id="mainPanel" style="display:none;">
+                <!-- Direção do Vento -->
+                <div class="col-12 col-md-5 col-lg-3">
+                    <div class="panel-card h-100 panel-compass">
+                        <h5 class="panel-title"><i class="bi bi-compass"></i> Direção do Vento</h5>
+                        <div class="compass-wrapper">
+                            <div class="compass">
+                                <div class="compass-ring">
+                                    <span class="cardinal n">N</span>
+                                    <span class="cardinal e">L</span>
+                                    <span class="cardinal s">S</span>
+                                    <span class="cardinal w">O</span>
+                                </div>
+                                <div class="compass-needle" id="compassNeedle">
+                                    <div class="needle-arrow needle-from">
+                                        <div class="arrow-shaft"></div>
+                                        <div class="arrow-head arrow-head-from"></div>
+                                    </div>
+                                    <div class="needle-arrow needle-to">
+                                        <div class="arrow-shaft"></div>
+                                        <div class="arrow-head arrow-head-to"></div>
+                                    </div>
+                                </div>
+                                <div class="compass-center"></div>
+                            </div>
+                        </div>
+                        <div class="text-center mt-2 small">
+                            <div class="text-muted">Origem do vento</div>
+                            <div class="fw-bold text-danger"><span id="windFromDeg">--</span>° (<span id="windFromCard">--</span>)</div>
+                            <div class="text-muted mt-1">Destino do vento</div>
+                            <div class="fw-bold text-primary"><span id="windToDeg">--</span>° (<span id="windToCard">--</span>)</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Gráfico de Porcentagens (Doughnuts) -->
+                <div class="col-12 col-md-7 col-lg-9">
+                    <div class="panel-card h-100">
+                        <h5 class="panel-title"><i class="bi bi-pie-chart-fill"></i> Indicadores em Percentual</h5>
+                        <div class="row g-2">
+                            <div class="col-4">
+                                <canvas id="chartClouds"></canvas>
+                                <div class="text-center small mt-1">Nuvens</div>
+                            </div>
+                            <div class="col-4">
+                                <canvas id="chartVisibility"></canvas>
+                                <div class="text-center small mt-1">Visibilidade</div>
+                            </div>
+                            <div class="col-4">
+                                <canvas id="chartHumidity"></canvas>
+                                <div class="text-center small mt-1">Umidade</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Gráfico horário do vento -->
+                <div class="col-12 col-lg-6">
+                    <div class="panel-card">
+                        <h5 class="panel-title"><i class="bi bi-graph-up"></i> Velocidade do Vento (24h)</h5>
+                        <canvas id="chartWindSpeed"></canvas>
+                    </div>
+                </div>
+
+                <!-- Gráfico horário do ponto de orvalho -->
+                <div class="col-12 col-lg-6">
+                    <div class="panel-card">
+                        <h5 class="panel-title"><i class="bi bi-thermometer-half"></i> Ponto de Orvalho vs Temperatura (24h)</h5>
+                        <canvas id="chartDew"></canvas>
+                    </div>
+                </div>
+
+                <!-- Tabela de detalhes -->
+                <div class="col-12">
+                    <div class="panel-card">
+                        <h5 class="panel-title"><i class="bi bi-table"></i> Detalhamento</h5>
+                        <div class="table-responsive">
+                            <table class="table table-sm table-striped mb-0 align-middle">
+                                <thead>
+                                    <tr>
+                                        <th>Parâmetro</th>
+                                        <th>Valor</th>
+                                        <th>Unidade</th>
+                                        <th>Observação</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="detailsTable"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal de Compartilhamento -->
+    <div class="modal fade" id="shareModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-lg">
+            <div class="modal-content">
+                <div class="modal-header bg-success text-white">
+                    <h5 class="modal-title"><i class="bi bi-camera-fill"></i> Screenshot capturado</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body text-center">
+                    <img id="previewImage" class="img-fluid border rounded shadow-sm" alt="Preview do screenshot">
+                </div>
+                <div class="modal-footer flex-wrap justify-content-center">
+                    <a id="shareWhatsApp" class="btn btn-success" target="_blank" rel="noopener">
+                        <i class="bi bi-whatsapp"></i> Compartilhar texto no WhatsApp
+                    </a>
+                    <button id="shareWhatsAppImage" class="btn btn-success">
+                        <i class="bi bi-whatsapp"></i> Compartilhar imagem (Web Share)
+                    </button>
+                    <a id="downloadImage" class="btn btn-secondary" download="meteoapp.png">
+                        <i class="bi bi-download"></i> Baixar imagem
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Sobre / CodeON -->
+    <div class="modal fade" id="codeonModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+            <div class="modal-content">
+                <div class="modal-header bg-gradient-primary text-white">
+                    <h5 class="modal-title">
+                        <i class="bi bi-cloud-sun-fill"></i> MeteoApp
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="text-center mb-3">
+                        <img src="codeon.png" alt="CodeON Softwares" class="codeon-modal-logo">
+                    </div>
+                    <p class="mb-2"><strong>Desenvolvido por:</strong> CodeON Softwares</p>
+                    <p class="mb-3">Fábio Klevinskas Lopes</p>
+                    <p class="mb-2"><strong>Contatos:</strong></p>
+                    <ul class="list-unstyled mb-0">
+                        <li class="mb-1">
+                            <i class="bi bi-envelope-fill text-primary"></i>
+                            <a href="mailto:fabioklopes@outlook.com.br">fabioklopes@outlook.com.br</a>
+                        </li>
+                        <li>
+                            <i class="bi bi-telephone-fill text-success"></i>
+                            <a href="tel:+5511933559562">(11) 9-3355-9562</a>
+                        </li>
+                    </ul>
+                </div>
+                <div class="modal-footer justify-content-center flex-wrap gap-2">
+                    <a id="btnContactEmail" href="mailto:fabioklopes@outlook.com.br?subject=Contato%20via%20MeteoApp"
+                       class="btn btn-primary">
+                        <i class="bi bi-envelope-fill"></i> E-mail
+                    </a>
+                    <button type="button" id="btnContactWhatsApp" class="btn btn-success">
+                        <i class="bi bi-whatsapp"></i> WhatsApp
+                    </button>
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">
+                        <i class="bi bi-x-circle"></i> Fechar
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast de mensagens -->
+    <div class="position-fixed top-0 end-0 p-3" style="z-index: 1100">
+        <div id="appToast" class="toast align-items-center text-bg-dark border-0" role="alert">
+            <div class="d-flex">
+                <div class="toast-body" id="toastBody">Mensagem.</div>
+                <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>
