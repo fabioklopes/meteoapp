@@ -2,7 +2,8 @@
 <html lang="pt-BR">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#1e3c72">
     <title>MeteoApp - Monitor Meteorológico</title>
 
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
@@ -28,35 +29,52 @@
         <div class="container-fluid py-2">
             <!-- Barra de controles -->
             <div class="row g-2 mb-2 control-bar" id="controlBar">
-                <div class="col-6 col-md-auto">
+                <div class="col-auto">
                     <button id="btnGps" class="btn btn-primary btn-sm w-100">
                         <i class="bi bi-geo-alt-fill"></i> <span class="btn-text">Capturar GPS</span>
                     </button>
                 </div>
-                <div class="col-6 col-md-auto">
+                <div class="col-auto">
                     <button id="btnRefresh" class="btn btn-success btn-sm w-100" disabled>
                         <i class="bi bi-arrow-clockwise"></i> <span class="btn-text">Atualizar</span>
                     </button>
                 </div>
-                <div class="col-12 col-md-auto">
+                <div class="col-auto">
                     <button id="btnScreenshot" class="btn btn-warning btn-sm w-100">
                         <i class="bi bi-camera-fill"></i> <span class="btn-text d-md-none">Compartilhar</span>
                     </button>
                 </div>
-                <div class="col-12 col-md ms-md-auto position-relative">
-                    <div class="input-group input-group-sm">
+                <div class="col ms-md-auto d-flex align-items-center gap-2">
+                    <input type="datetime-local" id="fpDateTime" class="form-control form-control-sm fp-datetime"
+                           data-bs-toggle="tooltip" data-bs-placement="top" title="Data e hora do planejamento de vôo">
+                    <div class="input-group input-group-sm position-relative flex-grow-1">
                         <span class="input-group-text bg-dark text-light border-0">
                             <i class="bi bi-pin-map-fill"></i>
                         </span>
                         <input type="text" id="locationDisplay" class="form-control form-control-sm"
-                               placeholder="GPS, cidade, CEP ou endereço..." autocomplete="off">
-                        <button id="btnLocationClear" type="button" class="btn btn-outline-secondary" title="Limpar">
+                               placeholder="GPS, cidade, CEP ou endereço..." autocomplete="off"
+                               autocapitalize="off" autocorrect="off" spellcheck="false"
+                               inputmode="search" enterkeyhint="search" aria-label="Localização">
+                        <button id="btnLocationClear" type="button" class="btn btn-outline-secondary" title="Limpar" aria-label="Limpar localização">
                             <i class="bi bi-x-lg"></i>
                         </button>
+                        <div id="locationSuggestions" class="location-suggestions" hidden></div>
                     </div>
-                    <div id="locationSuggestions" class="location-suggestions" hidden></div>
+                    <button id="fpBtnConsult" class="btn btn-primary btn-sm fp-btn-consult" title="Consultar METAR/TAF">
+                        <i class="bi bi-search"></i>
+                    </button>
                 </div>
             </div>
+
+            <!-- Alert: dados não encontrados -->
+            <div id="fpNoDataAlert" class="alert alert-warning mt-2" role="alert" style="display:none;">
+                <i class="bi bi-exclamation-triangle-fill"></i>
+                <strong>Sem dados METAR-TAF.</strong> Não foram encontrados relatórios METAR ou TAF
+                para o período informado.
+            </div>
+
+            <!-- Container de cards METAR-TAF do planejamento -->
+            <div id="flightPlanCards" class="row g-3"></div>
 
             <!-- Aviso/Status -->
             <div id="statusBox" class="alert alert-info py-2 small" role="alert">
@@ -72,6 +90,19 @@
                     <ul class="flight-banner-list" id="flightBannerList"></ul>
                 </div>
                 <div class="flight-banner-badge" id="flightBannerBadge">--</div>
+            </div>
+
+            <!-- METAR/TAF do aeroporto mais próximo -->
+            <div class="card metar-taf-panel mb-2" id="metarTafPanel" style="display:none;">
+                <div class="card-header bg-gradient-primary text-white">
+                    <h6 class="mb-0"><i class="bi bi-broadcast-pin"></i> METAR/TAF — Aeroporto mais próximo</h6>
+                    <span class="metar-taf-source" id="metarTafSource"></span>
+                </div>
+                <div class="card-body">
+                    <div id="metarTafStation" class="metar-taf-station" style="display:none;"></div>
+                    <div id="metarTafStatus" class="metar-taf-status"></div>
+                    <div id="metarTafCards" class="row g-2"></div>
+                </div>
             </div>
 
             <!-- Cards de Resumo (compactos) -->
@@ -146,22 +177,36 @@
                     </div>
                 </div>
 
-                <!-- Gráfico de Porcentagens (Doughnuts) -->
+                <!-- Indicadores do Local -->
                 <div class="col-12 col-md-7 col-lg-9">
                     <div class="panel-card h-100">
-                        <h5 class="panel-title"><i class="bi bi-pie-chart-fill"></i> Indicadores em Percentual</h5>
+                        <h5 class="panel-title"><i class="bi bi-clipboard-data-fill"></i> Indicadores do Local</h5>
                         <div class="row g-2">
-                            <div class="col-4">
-                                <canvas id="chartClouds"></canvas>
-                                <div class="text-center small mt-1">Nuvens</div>
+                            <div class="col-12 col-sm-6">
+                                <div class="metric-card card-temp">
+                                    <div class="metric-icon"><i class="bi bi-thermometer-half"></i></div>
+                                    <div class="metric-label">Temperatura</div>
+                                    <div class="metric-value"><span id="indTempVal">--</span><small>°C</small></div>
+                                    <div class="metric-sub" id="indTempDesc">--</div>
+                                </div>
                             </div>
-                            <div class="col-4">
-                                <canvas id="chartVisibility"></canvas>
-                                <div class="text-center small mt-1">Visibilidade</div>
+                            <div class="col-12 col-sm-6">
+                                <div class="metric-card card-pressure">
+                                    <div class="metric-icon"><i class="bi bi-speedometer2"></i></div>
+                                    <div class="metric-label">Pressão Atual</div>
+                                    <div class="metric-value"><span id="indPressureVal">--</span><small>hPa</small></div>
+                                    <div class="metric-sub" id="indPressureDesc">--</div>
+                                </div>
                             </div>
-                            <div class="col-4">
-                                <canvas id="chartHumidity"></canvas>
-                                <div class="text-center small mt-1">Umidade</div>
+                            <div class="col-12">
+                                <div class="metar-translation-box">
+                                    <div class="metar-translation-title">
+                                        <i class="bi bi-translate"></i> Tradução literal do METAR/TAF
+                                    </div>
+                                    <div id="metarTranslation" class="metar-translation-content">
+                                        Aguardando captura de METAR/TAF...
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -208,7 +253,7 @@
 
     <!-- Modal de Compartilhamento -->
     <div class="modal fade" id="shareModal" tabindex="-1" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-dialog modal-dialog-centered modal-lg modal-fullscreen-sm-down">
             <div class="modal-content">
                 <div class="modal-header bg-success text-white">
                     <h5 class="modal-title"><i class="bi bi-camera-fill"></i> Screenshot capturado</h5>
@@ -277,7 +322,7 @@
     </div>
 
     <!-- Toast de mensagens -->
-    <div class="position-fixed top-0 end-0 p-3" style="z-index: 1100">
+    <div class="position-fixed top-0 end-0 p-3 app-toast-container" style="z-index: 1100">
         <div id="appToast" class="toast align-items-center text-bg-dark border-0" role="alert">
             <div class="d-flex">
                 <div class="toast-body" id="toastBody">Mensagem.</div>
@@ -289,6 +334,7 @@
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+    <script src="airports-data.js"></script>
     <script src="app.js"></script>
 </body>
 </html>

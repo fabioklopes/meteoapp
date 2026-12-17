@@ -11,8 +11,22 @@ const App = (() => {
         charts: {},
         location: { label: '', lat: null, lon: null },
         suggestionsActive: -1,
+        suggestionsBlurTimer: null,
         searchAbort: null,
-        searchTimer: null
+        searchTimer: null,
+        /* METAR/TAF do aeroporto mais próximo */
+        mtReqSeq: 0,
+        mtPanel: null,
+        mtStation: null,
+        mtStatus: null,
+        mtCards: null,
+        mtSource: null,
+        mtTranslation: null,
+        /* Planejamento de vôo — data/hora informada pelo usuário */
+        fpDateTime: null,
+        fpBtn: null,
+        fpAlert: null,
+        fpCards: null
     };
 
     const OPEN_METEO_URL  = 'https://api.open-meteo.com/v1/forecast';
@@ -22,6 +36,14 @@ const App = (() => {
     const NOMINATIM_REV   = 'https://nominatim.openstreetmap.org/reverse';
     const VIACEP_URL      = 'https://viacep.com.br/ws';
     const WTTR_URL        = 'https://wttr.in';
+    /* Fontes de aviação (METAR/TAF) — API pública MET Norway (CORS liberado) */
+    const METNO_TAFMETAR_URL = 'https://api.met.no/weatherapi/tafmetar/1.0';
+    /* NOAA Aviation Weather Center (sem CORS direto; usado via leitor com CORS) */
+    const NOAA_METAR_URL     = 'https://aviationweather.gov/api/data/metar';
+    const NOAA_TAF_URL       = 'https://aviationweather.gov/api/data/taf';
+    const READER_PROXY_URL   = 'https://r.jina.ai/';
+    /* VATSIM METAR (CORS liberado) — fallback apenas para METAR */
+    const VATSIM_METAR_URL   = 'https://metar.vatsim.net';
 
     const CONTACT = {
         email: 'fabioklopes@outlook.com.br',
@@ -64,6 +86,13 @@ const App = (() => {
         return dirs[Math.round(deg / 22.5) % 16];
     }
 
+    function escapeHtml(text) {
+        if (text == null) return '';
+        const div = document.createElement('div');
+        div.textContent = String(text);
+        return div.innerHTML;
+    }
+
     function beaufort(speedKmh) {
         const scale = [
             [1, 'Calmaria'], [5, 'Aragem'], [11, 'Brisa leve'], [19, 'Brisa fraca'],
@@ -99,6 +128,22 @@ const App = (() => {
         if (km >= 5)  return 'Moderada';
         if (km >= 1)  return 'Reduzida';
         return 'Muito baixa';
+    }
+
+    function temperatureDescription(temp) {
+        if (!Number.isFinite(temp)) return '--';
+        if (temp < 5)  return 'Muito frio';
+        if (temp < 15) return 'Frio';
+        if (temp < 23) return 'Ameno';
+        if (temp < 30) return 'Quente';
+        return 'Muito quente';
+    }
+
+    function pressureDescription(hpa) {
+        if (!Number.isFinite(hpa)) return '--';
+        if (hpa < 1009) return 'Pressão baixa';
+        if (hpa > 1022) return 'Pressão alta';
+        return 'Pressão normal';
     }
 
     /* ============================================================
@@ -205,28 +250,48 @@ const App = (() => {
     }
 
     function isCEP(value) {
-        // Aceita apenas dígitos (sem hífen/espaço) com exatamente 8 caracteres
-        const clean = value.replace(/\D/g, '');
-        if (clean.length !== 8) return null;
-        // Se a entrada original tinha letras ou separadores não puramente numéricos misturados, rejeita
-        if (!/^\d{8}$/.test(value.trim())) return null;
-        return clean;
+        // Aceita 8 dígitos, opcionalmente com hífen (ex.: 01310100 ou 01310-100)
+        const trimmed = value.trim();
+        if (!/^\d{5}-?\d{3}$/.test(trimmed)) return null;
+        return trimmed.replace(/\D/g, '');
     }
 
     /* ---------- Geocodificação ---------- */
 
     async function reverseGeocode() {
+        const applyLabel = (label) => {
+            const full = `${label} (${state.lat.toFixed(3)}, ${state.lon.toFixed(3)})`;
+            $('#locationDisplay').value = full;
+            state.location = { label: full, lat: state.lat, lon: state.lon };
+        };
+
+        // 1) Nominatim (suporta CORS e funciona em navegadores móveis)
+        try {
+            const url = `${NOMINATIM_REV}?lat=${state.lat}&lon=${state.lon}&format=json&addressdetails=1&zoom=12&accept-language=pt-BR`;
+            const r = await fetchWithTimeout(url, 10000);
+            if (r.ok) {
+                const j = await r.json();
+                if (j && j.address) {
+                    applyLabel(nominatimLabel(j).label);
+                    return;
+                }
+            }
+        } catch (e) {
+            if (e.name !== 'AbortError') {
+                console.warn('[MeteoApp] Nominatim reverse falhou:', e.message);
+            }
+        }
+
+        // 2) Fallback Open-Meteo
         try {
             const url = `${GEO_URL}?latitude=${state.lat}&longitude=${state.lon}&language=pt&count=1`;
-            const r = await fetch(url);
+            const r = await fetchWithTimeout(url, 10000);
             if (!r.ok) return;
             const j = await r.json();
             if (j.results && j.results[0]) {
                 const r0 = j.results[0];
                 const parts = [r0.name, r0.admin1, r0.country].filter(Boolean);
-                const label = `${parts.join(', ')} (${state.lat.toFixed(3)}, ${state.lon.toFixed(3)})`;
-                $('#locationDisplay').value = label;
-                state.location = { label, lat: state.lat, lon: state.lon };
+                applyLabel(parts.join(', '));
             }
         } catch (_) { /* silencioso */ }
     }
@@ -339,29 +404,41 @@ const App = (() => {
             <div class="suggestion-item" data-idx="${i}">
                 <i class="bi bi-geo-alt"></i>
                 <div>
-                    <div>${it.label}</div>
-                    ${it.detail ? `<div class="small text-muted">${it.detail}</div>` : ''}
+                    <div>${escapeHtml(it.label)}</div>
+                    ${it.detail ? `<div class="small text-muted">${escapeHtml(it.detail)}</div>` : ''}
                 </div>
             </div>
         `).join('');
         box.hidden = false;
         state.suggestionsActive = -1;
-        // Anexa handler
+        // Anexa handler robusto para toque (iOS/Android) e mouse
         box.querySelectorAll('.suggestion-item').forEach((el, i) => {
-            el.addEventListener('mousedown', (e) => {
+            const choose = (e) => {
                 e.preventDefault();
+                e.stopPropagation();
+                if (el.dataset.chosen) return;
+                el.dataset.chosen = '1';
+                clearTimeout(state.suggestionsBlurTimer);
                 selectSuggestion(items[i]);
-            });
+            };
+            el.addEventListener('mousedown', choose);
+            el.addEventListener('click', choose);
+            // No toque, apenas mantém o dropdown aberto enquanto o dedo toca
+            el.addEventListener('touchstart', () => {
+                clearTimeout(state.suggestionsBlurTimer);
+            }, { passive: true });
         });
         // Guarda referência para teclado
         box._items = items;
     }
 
     function hideSuggestions() {
+        clearTimeout(state.suggestionsBlurTimer);
         const box = $('#locationSuggestions');
         box.hidden = true;
         box.innerHTML = '';
         box._items = null;
+        state.suggestionsActive = -1;
     }
 
     async function selectSuggestion(item) {
@@ -381,32 +458,54 @@ const App = (() => {
             showToast('Geolocalização não suportada neste navegador.', 'danger');
             return;
         }
+        // Navegadores móveis só permitem geolocalização em contexto seguro (HTTPS)
+        if (window.isSecureContext === false) {
+            showToast('A geolocalização exige HTTPS no celular. Use a busca por cidade/CEP.', 'warning');
+            return;
+        }
 
         showLoading('Obtendo coordenadas GPS...');
 
+        const onSuccess = async (pos) => {
+            state.lat = pos.coords.latitude;
+            state.lon = pos.coords.longitude;
+            $('#locationDisplay').value =
+                `${state.lat.toFixed(4)}, ${state.lon.toFixed(4)}`;
+            $('#btnRefresh').disabled = false;
+            $('#btnRefresh').classList.add('btn-pulse');
+            hideLoading();
+            showToast('Posição GPS capturada com sucesso!', 'success');
+            await reverseGeocode();
+            await fetchWeather();
+        };
+
+        const onFinalError = (err) => {
+            hideLoading();
+            const msgs = {
+                1: 'Permissão de localização negada. Verifique as configurações do navegador/site.',
+                2: 'Posição indisponível. Tente em local aberto ou use a busca por cidade/CEP.',
+                3: 'Tempo esgotado ao obter localização. Tente novamente ou use a busca por cidade/CEP.'
+            };
+            showToast(msgs[err.code] || 'Erro ao obter GPS.', 'danger');
+        };
+
+        const options = { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 };
         navigator.geolocation.getCurrentPosition(
-            async (pos) => {
-                state.lat = pos.coords.latitude;
-                state.lon = pos.coords.longitude;
-                $('#locationDisplay').value =
-                    `${state.lat.toFixed(4)}, ${state.lon.toFixed(4)}`;
-                $('#btnRefresh').disabled = false;
-                $('#btnRefresh').classList.add('btn-pulse');
-                hideLoading();
-                showToast('Posição GPS capturada com sucesso!', 'success');
-                await reverseGeocode();
-                await fetchWeather();
-            },
+            onSuccess,
             (err) => {
-                hideLoading();
-                const msgs = {
-                    1: 'Permissão de localização negada.',
-                    2: 'Posição indisponível.',
-                    3: 'Tempo esgotado ao obter localização.'
-                };
-                showToast(msgs[err.code] || 'Erro ao obter GPS.', 'danger');
+                // Em celulares, GPS de alta precisão pode expirar em ambiente fechado:
+                // tenta novamente com precisão aproximada (rede) antes de desistir.
+                if (err && err.code === 3) {
+                    navigator.geolocation.getCurrentPosition(
+                        onSuccess,
+                        onFinalError,
+                        { enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 }
+                    );
+                } else {
+                    onFinalError(err);
+                }
             },
-            { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+            options
         );
     }
 
@@ -505,8 +604,11 @@ const App = (() => {
             }
         });
 
-        // Esconder sugestões ao perder foco
-        input.addEventListener('blur', () => setTimeout(hideSuggestions, 150));
+        // Esconder sugestões ao perder foco (folga maior para o toque no mobile)
+        input.addEventListener('blur', () => {
+            clearTimeout(state.suggestionsBlurTimer);
+            state.suggestionsBlurTimer = setTimeout(hideSuggestions, 450);
+        });
 
         // Limpar
         $('#btnLocationClear').addEventListener('click', () => {
@@ -545,7 +647,7 @@ const App = (() => {
         const params = new URLSearchParams({
             latitude: state.lat,
             longitude: state.lon,
-            current: 'temperature_2m,relative_humidity_2m,dew_point_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover,visibility',
+            current: 'temperature_2m,relative_humidity_2m,dew_point_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover,visibility,pressure_msl',
             hourly:  'temperature_2m,dew_point_2m,wind_speed_10m,wind_direction_10m,cloud_cover,visibility,relative_humidity_2m',
             wind_speed_unit: 'kmh',
             timezone: 'auto',
@@ -588,7 +690,8 @@ const App = (() => {
             wind_direction_10m:    parseFloat(cc.winddirDegree),
             wind_gusts_10m:        parseFloat(cc.WindGustKmph || cc.windspeedKmph),
             cloud_cover:           parseFloat(cc.cloudcover),
-            visibility:            parseFloat(cc.visibility) * 1000
+            visibility:            parseFloat(cc.visibility) * 1000,
+            pressure_msl:          cc.pressure != null ? parseFloat(cc.pressure) : null
         };
 
         const hourly = {
@@ -635,6 +738,9 @@ const App = (() => {
         showLoading('Consultando dados meteorológicos...');
         $('#btnRefresh').classList.remove('btn-pulse');
 
+        // Busca o METAR/TAF do aeroporto mais próximo em paralelo (não bloqueia o clima)
+        loadNearestMetarTaf();
+
         const providers = [
             { name: 'Open-Meteo', fn: fetchFromOpenMeteo },
             { name: 'wttr.in',    fn: fetchFromWttr }
@@ -672,11 +778,13 @@ const App = (() => {
 
         try {
             state.data = data;
+            // Exibe os painéis antes de desenhar os gráficos para que o Chart.js
+            // calcule as dimensões corretas já no primeiro render (importante no mobile)
+            $('#summaryCards').style.display = '';
+            $('#mainPanel').style.display = '';
             render(data);
             $('#statusBox').classList.add('fade-out');
             setTimeout(() => { $('#statusBox').style.display = 'none'; }, 400);
-            $('#summaryCards').style.display = '';
-            $('#mainPanel').style.display = '';
             $('#lastUpdate').textContent =
                 `Atualizado: ${new Date().toLocaleString('pt-BR')} · Fonte: ${data._source}`;
             showToast(`Dados atualizados via ${data._source}.`, 'success');
@@ -722,53 +830,20 @@ const App = (() => {
         $('#windToDeg').textContent = toDeg.toFixed(0);
         $('#windToCard').textContent = degToCardinal(toDeg);
 
-        // Doughnuts
-        renderDoughnut('chartClouds', c.cloud_cover,
-            ['#5b86e5', '#e9ecef'], `${c.cloud_cover}%`);
-        const visPct = Math.min(100, Math.round((visKm / 24) * 100));
-        renderDoughnut('chartVisibility', visPct,
-            ['#f7971e', '#e9ecef'], `${visPct}%`);
-        renderDoughnut('chartHumidity', c.relative_humidity_2m,
-            ['#36d1dc', '#e9ecef'], `${c.relative_humidity_2m}%`);
+        // Indicadores do local (temperatura e pressão)
+        const temp = c.temperature_2m;
+        const pressure = c.pressure_msl;
+        const hasTemp = Number.isFinite(temp);
+        const hasPressure = Number.isFinite(pressure);
+        $('#indTempVal').textContent = hasTemp ? temp.toFixed(1) : '--';
+        $('#indTempDesc').textContent = hasTemp ? temperatureDescription(temp) : 'Indisponível';
+        $('#indPressureVal').textContent = hasPressure ? Math.round(pressure) : '--';
+        $('#indPressureDesc').textContent = hasPressure ? pressureDescription(pressure) : 'Indisponível';
 
         renderHourlyWind(data.hourly);
         renderHourlyDew(data.hourly);
 
         renderDetailsTable(c, cu, visKm, assessment);
-    }
-
-    function renderDoughnut(canvasId, value, colors, centerText) {
-        const id = canvasId;
-        if (state.charts[id]) state.charts[id].destroy();
-        const ctx = document.getElementById(id).getContext('2d');
-        state.charts[id] = new Chart(ctx, {
-            type: 'doughnut',
-            data: {
-                datasets: [{
-                    data: [value, Math.max(0, 100 - value)],
-                    backgroundColor: colors,
-                    borderWidth: 0,
-                    cutout: '70%'
-                }]
-            },
-            options: {
-                responsive: true,
-                plugins: { legend: { display: false }, tooltip: { enabled: false } }
-            },
-            plugins: [{
-                id: 'centerText',
-                afterDraw(chart) {
-                    const { ctx, chartArea: { left, right, top, bottom } } = chart;
-                    ctx.save();
-                    ctx.font = 'bold 16px Segoe UI';
-                    ctx.fillStyle = '#1e3c72';
-                    ctx.textAlign = 'center';
-                    ctx.textBaseline = 'middle';
-                    ctx.fillText(centerText, (left + right) / 2, (top + bottom) / 2);
-                    ctx.restore();
-                }
-            }]
-        });
     }
 
     function renderHourlyWind(h) {
@@ -847,7 +922,8 @@ const App = (() => {
             ['Rajadas',             (c.wind_gusts_10m ?? 0).toFixed(1), 'km/h', '—'],
             ['Direção (origem)',    fromDeg.toFixed(0), '°', degToCardinal(fromDeg)],
             ['Direção (destino)',   toDeg.toFixed(0),   '°', degToCardinal(toDeg)],
-            ['Temperatura',         c.temperature_2m.toFixed(1), '°C', '—'],
+            ['Temperatura',         c.temperature_2m.toFixed(1), '°C', temperatureDescription(c.temperature_2m)],
+            ['Pressão (QNH)',       Number.isFinite(c.pressure_msl) ? Math.round(c.pressure_msl) : '--', 'hPa', Number.isFinite(c.pressure_msl) ? pressureDescription(c.pressure_msl) : 'Indisponível'],
             ['Ponto de orvalho',    c.dew_point_2m.toFixed(1), '°C', dewComfort(c.dew_point_2m, c.temperature_2m)],
             ['Umidade relativa',    c.relative_humidity_2m, '%', '—'],
             ['Cobertura de nuvens', c.cloud_cover, '%', cloudDescription(c.cloud_cover)],
@@ -872,22 +948,57 @@ const App = (() => {
 
     /* ---------- Screenshot e Compartilhamento ---------- */
 
+    function dataUrlToBlob(dataUrl) {
+        const parts = String(dataUrl).split(',');
+        const mimeMatch = /data:([^;]+)/.exec(parts[0] || '');
+        const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+        const bin = atob(parts[1] || '');
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new Blob([bytes], { type: mime });
+    }
+
+    /* Limita a escala para não estourar o limite de canvas do Safari/iOS */
+    function computeCaptureScale(width, height) {
+        const desired = window.devicePixelRatio > 1 ? 2 : 1.5;
+        const MAX_DIM = 4000;
+        const MAX_AREA = 12e6;
+        const safeW = Math.max(1, width);
+        const safeH = Math.max(1, height);
+        const byDim = Math.min(MAX_DIM / safeW, MAX_DIM / safeH);
+        const byArea = Math.sqrt(MAX_AREA / (safeW * safeH));
+        return Math.max(0.5, Math.min(desired, byDim, byArea));
+    }
+
     async function takeScreenshot() {
         if (!state.data) {
             showToast('Capture dados meteorológicos antes de tirar o screenshot.', 'warning');
             return;
         }
         showLoading('Gerando captura da tela...');
+        const target = document.getElementById('captureArea');
+        const scrollX = window.scrollX;
+        const scrollY = window.scrollY;
         try {
-            const target = document.getElementById('captureArea');
+            const width = target.scrollWidth || target.offsetWidth;
+            const height = target.scrollHeight || target.offsetHeight;
+            const scale = computeCaptureScale(width, height);
             target.classList.add('no-shadow-during-capture');
+
+            // No mobile o html2canvas pode capturar deslocado se a página estiver rolada
+            if (window.scrollY !== 0 || window.scrollX !== 0) {
+                window.scrollTo(0, 0);
+                await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            }
+
             const canvas = await html2canvas(target, {
                 backgroundColor: '#eef2f7',
-                scale: window.devicePixelRatio > 1 ? 2 : 1.5,
+                scale,
                 useCORS: true,
-                logging: false
+                logging: false,
+                scrollX: 0,
+                scrollY: 0
             });
-            target.classList.remove('no-shadow-during-capture');
             const dataUrl = canvas.toDataURL('image/png');
 
             $('#previewImage').src = dataUrl;
@@ -906,17 +1017,26 @@ CONDIÇÕES DE VÔO: ${assessment.title.toUpperCase()} (${assessment.badge})
 
 • Vento: ${c.wind_speed_10m.toFixed(1)} km/h (${beaufort(c.wind_speed_10m)})
 • Direção: ${c.wind_direction_10m.toFixed(0)}° (${degToCardinal(c.wind_direction_10m)} → ${degToCardinal((c.wind_direction_10m+180)%360)})
+• Temperatura: ${c.temperature_2m.toFixed(1)} °C (${temperatureDescription(c.temperature_2m)})
+• Pressão: ${Number.isFinite(c.pressure_msl) ? Math.round(c.pressure_msl) + ' hPa (' + pressureDescription(c.pressure_msl) + ')' : '--'}
 • Ponto de orvalho: ${c.dew_point_2m.toFixed(1)} °C
 • Nuvens: ${c.cloud_cover}% (${cloudDescription(c.cloud_cover)})
 • Visibilidade: ${visKm.toFixed(1)} km (${visibilityDescription(visKm)})`;
 
             $('#shareWhatsApp').href = `https://wa.me/?text=${encodeURIComponent(txt)}`;
 
+            // Converte o dataURL em Blob de forma síncrona: o iOS exige que
+            // navigator.share() seja chamado diretamente dentro do gesto do usuário
             $('#shareWhatsAppImage').onclick = async () => {
                 try {
-                    const blob = await (await fetch(dataUrl)).blob();
+                    const blob = dataUrlToBlob(dataUrl);
                     const file = new File([blob], 'meteoapp.png', { type: 'image/png' });
-                    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+                    let canShareFiles = false;
+                    try {
+                        canShareFiles = !!(navigator.canShare && navigator.share && navigator.canShare({ files: [file] }));
+                    } catch (_) { canShareFiles = false; }
+
+                    if (canShareFiles) {
                         await navigator.share({
                             files: [file],
                             title: 'MeteoApp',
@@ -926,54 +1046,36 @@ CONDIÇÕES DE VÔO: ${assessment.title.toUpperCase()} (${assessment.badge})
                         showToast('Compartilhamento de imagem não suportado. Use "Baixar imagem" e envie manualmente.', 'warning');
                     }
                 } catch (e) {
+                    if (e && e.name === 'AbortError') return;
                     console.error(e);
                     showToast('Compartilhamento cancelado ou indisponível.', 'warning');
                 }
             };
 
             hideLoading();
-            bootstrap.Modal.getOrCreateInstance($('#shareModal')).show();
+            const modalEl = $('#shareModal');
+            modalEl.addEventListener('hidden.bs.modal', () => {
+                window.scrollTo(scrollX, scrollY);
+            }, { once: true });
+            bootstrap.Modal.getOrCreateInstance(modalEl).show();
         } catch (err) {
             console.error(err);
             hideLoading();
             showToast('Erro ao capturar a tela.', 'danger');
+        } finally {
+            target.classList.remove('no-shadow-during-capture');
+            window.scrollTo(scrollX, scrollY);
         }
     }
 
     /* ---------- CodeON modal & contato ---------- */
 
-    function isMobileDevice() {
-        const ua = navigator.userAgent || '';
-        return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua);
-    }
-
     function openWhatsApp() {
         const phone = CONTACT.phoneIntl;
         const text  = encodeURIComponent('Olá! Estou usando o MeteoApp e gostaria de entrar em contato.');
-
-        if (isMobileDevice()) {
-            // Tenta abrir o app nativo; se não houver, o navegador cai no fallback web
-            const appUrl = `whatsapp://send?phone=${phone}&text=${text}`;
-            const webUrl = `https://wa.me/${phone}?text=${text}`;
-            const started = Date.now();
-            const fallback = setTimeout(() => {
-                // Se ainda estamos na página após 1,2s, o app provavelmente não abriu
-                if (document.visibilityState === 'visible' && Date.now() - started > 1100) {
-                    window.open(webUrl, '_blank', 'noopener');
-                }
-            }, 1200);
-            window.location.href = appUrl;
-            // Cancela fallback se a aba ficou oculta (app abriu)
-            const onHide = () => {
-                if (document.visibilityState === 'hidden') clearTimeout(fallback);
-                document.removeEventListener('visibilitychange', onHide);
-            };
-            document.addEventListener('visibilitychange', onHide);
-        } else {
-            // Desktop: WhatsApp Web (link oficial)
-            const webUrl = `https://web.whatsapp.com/send?phone=${phone}&text=${text}`;
-            window.open(webUrl, '_blank', 'noopener');
-        }
+        // wa.me é link universal: abre o app no celular e o WhatsApp Web no desktop
+        const url = `https://wa.me/${phone}?text=${text}`;
+        window.open(url, '_blank', 'noopener');
     }
 
     function setupCodeOnModal() {
@@ -981,6 +1083,984 @@ CONDIÇÕES DE VÔO: ${assessment.title.toUpperCase()} (${assessment.badge})
             bootstrap.Modal.getOrCreateInstance($('#codeonModal')).show();
         });
         $('#btnContactWhatsApp').addEventListener('click', openWhatsApp);
+    }
+
+    /* ============================================================
+       METAR/TAF — Aeroporto mais próximo do local informado
+       Fontes: MET Norway (principal, CORS), NOAA (fallback) e
+       VATSIM (fallback apenas para METAR).
+       ============================================================ */
+
+    const PAD2 = (n) => String(n).padStart(2, '0');
+
+    function setupMetarTaf() {
+        state.mtPanel   = $('#metarTafPanel');
+        state.mtStation = $('#metarTafStation');
+        state.mtStatus  = $('#metarTafStatus');
+        state.mtCards   = $('#metarTafCards');
+        state.mtSource  = $('#metarTafSource');
+        state.mtTranslation = $('#metarTranslation');
+    }
+
+    /* ============================================================
+       Planejamento de Vôo — METAR/TAF por ICAO e data/hora definidos
+       pelo usuário. Fontes: MET Norway (CORS direto) e NOAA (via
+       leitor com CORS) como fallback.
+       ============================================================ */
+
+    function setupFlightPlan() {
+        state.fpDateTime = $('#fpDateTime');
+        state.fpBtn    = $('#fpBtnConsult');
+        state.fpAlert  = $('#fpNoDataAlert');
+        state.fpCards  = $('#flightPlanCards');
+
+        // Valor padrão: agora (hora local) no formato datetime-local
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const localStr =
+            `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}T` +
+            `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+        state.fpDateTime.value = localStr;
+
+        state.fpBtn.addEventListener('click', async () => {
+            await handleFlightPlanSubmit();
+        });
+    }
+
+    async function fetchMetNoText(kind, ids) {
+        const url = `${METNO_TAFMETAR_URL}/${kind}?icao=${ids}`;
+        const r = await fetchWithTimeout(url, 15000);
+        if (!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}`);
+        return r.text();
+    }
+
+    function parseMetNoLines(text, type) {
+        const map = new Map();
+        for (const line of String(text || '').split(/\r?\n/)) {
+            const rep = parseRawReportLine(line, type);
+            if (!rep) continue;
+            const prev = map.get(rep.icao);
+            if (!prev || reportTimeMs(rep) >= reportTimeMs(prev)) map.set(rep.icao, rep);
+        }
+        return map;
+    }
+
+    async function fetchNoaaViaReader(endpoint, ids) {
+        const target = `${endpoint}?ids=${ids}&format=json`;
+        const url = `${READER_PROXY_URL}http://${target.replace(/^https?:\/\//i, '')}`;
+        const r = await fetchWithTimeout(url, 25000);
+        if (!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}`);
+        const data = parseReaderJson(await r.text());
+        if (!data) return [];
+        return Array.isArray(data) ? data : [data];
+    }
+
+    function normalizeNoaaReports(items, type) {
+        const map = new Map();
+        const isMetar = type === 'METAR';
+        for (const item of items || []) {
+            const icao = String(item.icaoId || '').toUpperCase();
+            if (!/^[A-Z0-9]{4}$/.test(icao)) continue;
+            const rawText = isMetar ? item.rawOb : item.rawTAF;
+            if (!rawText) continue;
+            const timeObj = isMetar
+                ? (parseFlexibleTime(item.obsTime) || parseFlexibleTime(item.reportTime))
+                : (parseFlexibleTime(item.issueTime) || parseFlexibleTime(item.validTimeFrom));
+            const report = {
+                type, icao, rawText: String(rawText).trim(), timeObj,
+                validFrom: !isMetar ? parseFlexibleTime(item.validTimeFrom) : null,
+                validTo: !isMetar ? parseFlexibleTime(item.validTimeTo) : null,
+                mostRecent: item.mostRecent
+            };
+            const prev = map.get(icao);
+            if (!prev || isNewerReport(report, prev)) map.set(icao, report);
+        }
+        return map;
+    }
+
+    /* ============================================================
+       Planejamento de Vôo — METAR/TAF por local + data/hora definidos
+       pelo usuário. Descobre o aeroporto mais próximo do local
+       informado e consulta METAR/TAF para ele na data/hora dada.
+       Fontes: MET Norway (CORS direto) e NOAA (via leitor CORS).
+       ============================================================ */
+
+    /* Consulta METAR/TAF para uma lista de aeroportos candidatos,
+       retornando os relatórios cujo horário está dentro de ±3h da
+       data/hora informada. */
+    async function consultFlightPlanMetarTafByLocation(candidates, dateTime) {
+        const selected = parseFlexibleTime(dateTime);
+        if (!selected) return [];
+
+        const ids = candidates.map(c => c.icao).join(',');
+        const windowMs = 3 * 60 * 60 * 1000; // ±3 h (aproximado)
+
+        const addIfClose = (reports) => {
+            const out = [];
+            for (const rep of reports) {
+                const t = rep.timeObj;
+                if (!t) continue;
+                if (Math.abs(t - selected) <= windowMs) out.push(rep);
+            }
+            return out;
+        };
+
+        let reports = [];
+
+        // 1) MET Norway — CORS direto
+        try {
+            const [metNoMetar, metNoTaf] = await Promise.allSettled([
+                fetchMetNoText('metar', ids),
+                fetchMetNoText('taf', ids)
+            ]);
+            if (metNoMetar.status === 'fulfilled') {
+                const map = parseMetNoLines(metNoMetar.value, 'METAR');
+                for (const c of candidates) {
+                    const m = map.get(c.icao);
+                    if (m) reports.push({ ...m, _distance: c.distanceKm });
+                }
+            }
+            if (metNoTaf.status === 'fulfilled') {
+                const map = parseMetNoLines(metNoTaf.value, 'TAF');
+                for (const c of candidates) {
+                    const t = map.get(c.icao);
+                    if (t) reports.push({ ...t, _distance: c.distanceKm });
+                }
+            }
+        } catch (e) {
+            console.warn('[MeteoApp fp] MET Norway falhou:', e.message || e);
+        }
+
+        // 2) NOAA — via leitor com CORS (fallback)
+        try {
+            const [noaaMetar, noaaTaf] = await Promise.allSettled([
+                fetchNoaaViaReader(NOAA_METAR_URL, ids),
+                fetchNoaaViaReader(NOAA_TAF_URL, ids)
+            ]);
+            if (noaaMetar.status === 'fulfilled') {
+                const map = normalizeNoaaReports(noaaMetar.value, 'METAR');
+                for (const c of candidates) {
+                    const m = map.get(c.icao);
+                    if (m) reports.push({ ...m, _distance: c.distanceKm });
+                }
+            }
+            if (noaaTaf.status === 'fulfilled') {
+                const map = normalizeNoaaReports(noaaTaf.value, 'TAF');
+                for (const c of candidates) {
+                    const t = map.get(c.icao);
+                    if (t) reports.push({ ...t, _distance: c.distanceKm });
+                }
+            }
+        } catch (e) {
+            console.warn('[MeteoApp fp] NOAA falhou:', e.message || e);
+        }
+
+        const filtered = addIfClose(reports);
+        filtered.sort((a, b) => (a.timeObj?.getTime() ?? 0) - (b.timeObj?.getTime() ?? 0));
+        return filtered;
+    }
+
+    async function handleFlightPlanSubmit() {
+        const dateTime = state.fpDateTime.value;
+        if (!dateTime) {
+            showToast('Informe a data e hora.', 'warning');
+            return;
+        }
+        if (state.lat == null || state.lon == null) {
+            showToast('Defina uma localização primeiro (GPS, cidade ou CEP).', 'warning');
+            return;
+        }
+
+        state.fpBtn.disabled = true;
+        state.fpBtn.innerHTML = '<i class="bi bi-binoculars"></i> Consultando...';
+        state.fpCards.innerHTML = '';
+        state.fpAlert.style.display = 'none';
+        showLoading('Buscando aeroporto mais próximo e consultando METAR/TAF...');
+
+        try {
+            // Aeroportos mais próximos do local informado
+            const candidates = findNearestAirports(state.lat, state.lon, 6);
+            if (!candidates.length) {
+                state.fpAlert.style.display = '';
+                showToast('Nenhum aeroporto próximo encontrado para este local.', 'warning');
+                return;
+            }
+
+            const locLabel = $('#locationDisplay').value.trim() || `${state.lat.toFixed(3)}, ${state.lon.toFixed(3)}`;
+            const nearest = candidates[0];
+            showToast(`Aeroporto mais próximo: ${nearest.icao} (${formatDistance(nearest.distanceKm)})`, 'info');
+
+            const reports = await consultFlightPlanMetarTafByLocation(candidates, dateTime);
+
+            if (reports.length === 0) {
+                state.fpAlert.style.display = '';
+                showToast('Nenhum METAR/TAF encontrado para o período informado.', 'warning');
+            } else {
+                state.fpAlert.style.display = 'none';
+                reports.forEach(r => {
+                    state.fpCards.insertAdjacentHTML('beforeend', renderMetarTafCard(r, false));
+                });
+                showToast(`${reports.length} relatório(s) METAR/TAF carregado(s).`, 'success');
+            }
+        } catch (err) {
+            console.error('[MeteoApp fp] falhou:', err);
+            state.fpAlert.style.display = '';
+            showToast('Erro ao consultar METAR/TAF: ' + (err.message || err), 'danger');
+        } finally {
+            hideLoading();
+            state.fpBtn.disabled = false;
+            state.fpBtn.innerHTML = '<i class="bi bi-search"></i> Consultar';
+        }
+    }
+
+    function haversineKm(lat1, lon1, lat2, lon2) {
+        const toRad = (deg) => deg * Math.PI / 180;
+        const dLat = toRad(lat2 - lat1);
+        const dLon = toRad(lon2 - lon1);
+        const a = Math.sin(dLat / 2) ** 2 +
+                  Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+                  Math.sin(dLon / 2) ** 2;
+        return 2 * 6371.0088 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function findNearestAirports(lat, lon, limit = 12) {
+        const db = Array.isArray(window.METEO_AIRPORTS) ? window.METEO_AIRPORTS : [];
+        const list = [];
+        for (const row of db) {
+            const [icao, name, municipality, aLat, aLon] = row;
+            if (typeof aLat !== 'number' || typeof aLon !== 'number') continue;
+            list.push({
+                icao, name, municipality,
+                lat: aLat, lon: aLon,
+                distanceKm: haversineKm(lat, lon, aLat, aLon)
+            });
+        }
+        list.sort((a, b) => a.distanceKm - b.distanceKm);
+        return list.slice(0, limit);
+    }
+
+    function formatDistance(km) {
+        if (!isFinite(km)) return '--';
+        if (km < 1) return `${Math.max(1, Math.round(km * 1000))} m`;
+        if (km < 10) return `${km.toFixed(1)} km`;
+        return `${Math.round(km)} km`;
+    }
+
+    function formatUtcDateTime(date) {
+        return `${PAD2(date.getUTCDate())}/${PAD2(date.getUTCMonth() + 1)} ` +
+               `${PAD2(date.getUTCHours())}:${PAD2(date.getUTCMinutes())} UTC`;
+    }
+
+    function formatUtcShort(date) {
+        return `${PAD2(date.getUTCDate())}/${PAD2(date.getUTCMonth() + 1)} ` +
+               `${PAD2(date.getUTCHours())}:${PAD2(date.getUTCMinutes())}`;
+    }
+
+    function reportTimeMs(report) {
+        return report && report.timeObj ? report.timeObj.getTime() : -Infinity;
+    }
+
+    /* Constrói uma data UTC a partir de dia/hora/minuto, escolhendo o mês
+       mais próximo de uma data de referência (trata virada de mês/ano). */
+    function closestDayTime(day, hour, minute, ref) {
+        if (day < 1 || day > 31 || hour > 23 || minute > 59) return null;
+        let best = null;
+        for (let offset = -2; offset <= 1; offset++) {
+            const d = new Date(Date.UTC(
+                ref.getUTCFullYear(), ref.getUTCMonth() + offset,
+                day, hour, minute, 0, 0
+            ));
+            if (d.getUTCDate() !== day || d.getUTCHours() !== hour || d.getUTCMinutes() !== minute) continue;
+            const diff = d.getTime() - ref.getTime();
+            if (diff > 2 * 864e5 || diff < -40 * 864e5) continue;
+            if (best === null || Math.abs(diff) < Math.abs(best.getTime() - ref.getTime())) best = d;
+        }
+        return best;
+    }
+
+    function parseDayTimeToken(token) {
+        const m = /^(\d{2})(\d{2})(\d{2})Z$/.exec(String(token || '').toUpperCase());
+        if (!m) return null;
+        return closestDayTime(+m[1], +m[2], +m[3], new Date());
+    }
+
+    /* Validade TAF no formato DDHH/DDHH (hora 24 permitida). */
+    function nearestDayHour(day, hour, ref) {
+        if (day < 1 || day > 31 || hour > 24) return null;
+        let best = null;
+        for (let offset = -2; offset <= 2; offset++) {
+            const base = new Date(Date.UTC(ref.getUTCFullYear(), ref.getUTCMonth() + offset, day, 0, 0, 0));
+            if (base.getUTCDate() !== day) continue;
+            const cand = new Date(base.getTime() + hour * 3600 * 1000);
+            if (best === null || Math.abs(cand - ref) < Math.abs(best - ref)) best = cand;
+        }
+        return best;
+    }
+
+    function parseValidityWindow(token, reference) {
+        const m = /^(\d{2})(\d{2})\/(\d{2})(\d{2})$/.exec(String(token || ''));
+        if (!m) return { validFrom: null, validTo: null };
+        const ref = reference instanceof Date ? reference : new Date();
+        const validFrom = nearestDayHour(+m[1], +m[2], ref);
+        const validTo = validFrom ? nearestDayHour(+m[3], +m[4], validFrom) : null;
+        return { validFrom, validTo };
+    }
+
+    function parseRawReportLine(line, defaultType) {
+        let text = String(line || '').replace(/\r/g, '').trim();
+        if (!text) return null;
+        text = text.replace(/=+\s*$/, '').trim();
+        if (!text) return null;
+
+        const tokens = text.split(/\s+/);
+        let idx = 0;
+        let type = defaultType;
+        const head = tokens[0].toUpperCase();
+        if (head === 'METAR' || head === 'SPECI') { type = 'METAR'; idx++; }
+        else if (head === 'TAF') { type = 'TAF'; idx++; }
+        if (tokens[idx] && /^(AMD|COR)$/i.test(tokens[idx])) idx++;
+
+        const icao = (tokens[idx] || '').toUpperCase();
+        const timeTok = (tokens[idx + 1] || '').toUpperCase();
+        if (!/^[A-Z0-9]{4}$/.test(icao) || !/^\d{6}Z$/.test(timeTok)) return null;
+
+        const timeObj = parseDayTimeToken(timeTok);
+        let validFrom = null, validTo = null;
+        if (type === 'TAF') {
+            const validity = parseValidityWindow(tokens[idx + 2], timeObj || new Date());
+            validFrom = validity.validFrom;
+            validTo = validity.validTo;
+        }
+
+        return { type, icao, rawText: text, timeObj, validFrom, validTo };
+    }
+
+    function parseMetNoLines(text, type) {
+        const map = new Map();
+        for (const line of String(text || '').split(/\r?\n/)) {
+            const rep = parseRawReportLine(line, type);
+            if (!rep) continue;
+            const prev = map.get(rep.icao);
+            if (!prev || reportTimeMs(rep) >= reportTimeMs(prev)) map.set(rep.icao, rep);
+        }
+        return map;
+    }
+
+    async function fetchMetNoText(kind, ids) {
+        const url = `${METNO_TAFMETAR_URL}/${kind}?icao=${ids}`;
+        const r = await fetchWithTimeout(url, 15000);
+        if (!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}`);
+        return r.text();
+    }
+
+    function parseReaderJson(text) {
+        if (!text) return null;
+        let body = String(text);
+        const marker = 'Markdown Content:';
+        const markerIdx = body.indexOf(marker);
+        if (markerIdx >= 0) body = body.slice(markerIdx + marker.length);
+        body = body.trim();
+        if (!body) return null;
+        body = body.replace(/^```(?:json)?\s*/i, '');
+        const start = body.search(/[\[{]/);
+        if (start < 0) return null;
+        body = body.slice(start);
+        const last = Math.max(body.lastIndexOf(']'), body.lastIndexOf('}'));
+        if (last >= 0) body = body.slice(0, last + 1);
+        try {
+            return JSON.parse(body);
+        } catch (_) {
+            return null;
+        }
+    }
+
+    /* A API da NOAA não libera CORS; usamos o leitor r.jina.ai como ponte. */
+    async function fetchNoaaViaReader(endpoint, ids) {
+        const target = `${endpoint}?ids=${ids}&format=json`;
+        const url = `${READER_PROXY_URL}http://${target.replace(/^https?:\/\//i, '')}`;
+        const r = await fetchWithTimeout(url, 25000);
+        if (!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}`);
+        const data = parseReaderJson(await r.text());
+        if (!data) return [];
+        return Array.isArray(data) ? data : [data];
+    }
+
+    function parseFlexibleTime(value) {
+        if (value == null || value === '') return null;
+        const s = String(value).trim();
+        if (/^\d+(\.\d+)?$/.test(s)) {
+            const n = Number(s);
+            if (!isFinite(n) || n <= 0) return null;
+            // NOAA envia epoch em segundos
+            const d = new Date(n > 1e12 ? n : n * 1000);
+            return isNaN(d.getTime()) ? null : d;
+        }
+        const d = new Date(s.replace(' ', 'T'));
+        return isNaN(d.getTime()) ? null : d;
+    }
+
+    function isNewerReport(next, prev) {
+        if (next.mostRecent != null && prev.mostRecent != null &&
+            next.mostRecent !== prev.mostRecent) {
+            return next.mostRecent > prev.mostRecent;
+        }
+        return reportTimeMs(next) >= reportTimeMs(prev);
+    }
+
+    function normalizeNoaaReports(items, type) {
+        const map = new Map();
+        const isMetar = type === 'METAR';
+        for (const item of items || []) {
+            const icao = String(item.icaoId || '').toUpperCase();
+            if (!/^[A-Z0-9]{4}$/.test(icao)) continue;
+            const rawText = isMetar ? item.rawOb : item.rawTAF;
+            if (!rawText) continue;
+
+            const timeObj = isMetar
+                ? (parseFlexibleTime(item.obsTime) || parseFlexibleTime(item.reportTime))
+                : (parseFlexibleTime(item.issueTime) || parseFlexibleTime(item.validTimeFrom));
+
+            const report = {
+                type,
+                icao,
+                rawText: String(rawText).trim(),
+                timeObj,
+                validFrom: !isMetar ? parseFlexibleTime(item.validTimeFrom) : null,
+                validTo: !isMetar ? parseFlexibleTime(item.validTimeTo) : null,
+                mostRecent: item.mostRecent
+            };
+            const prev = map.get(icao);
+            if (!prev || isNewerReport(report, prev)) map.set(icao, report);
+        }
+        return map;
+    }
+
+    async function fetchVatsimMetars(ids) {
+        const url = `${VATSIM_METAR_URL}/${ids}?format=json`;
+        const r = await fetchWithTimeout(url, 12000);
+        if (!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}`);
+        const j = await r.json();
+        const map = new Map();
+        for (const item of (Array.isArray(j) ? j : [])) {
+            const icao = String(item.id || '').toUpperCase();
+            const metar = String(item.metar || '').trim();
+            if (!/^[A-Z0-9]{4}$/.test(icao) || !metar) continue;
+            const line = metar.toUpperCase().startsWith(icao + ' ') ? metar : `${icao} ${metar}`;
+            const rep = parseRawReportLine(line, 'METAR');
+            if (rep) map.set(icao, rep);
+        }
+        return map;
+    }
+
+    async function fetchReportsForCandidates(candidates) {
+        const ids = candidates.map(c => c.icao).join(',');
+        let anyResponded = false;
+
+        const pickStation = (metars, tafs) => {
+            for (const station of candidates) {
+                const metar = metars.get(station.icao) || null;
+                const taf = tafs.get(station.icao) || null;
+                if (metar || taf) return { station, metar, taf };
+            }
+            return null;
+        };
+
+        // 1) MET Norway — CORS liberado
+        const [metNoMetar, metNoTaf] = await Promise.allSettled([
+            fetchMetNoText('metar', ids),
+            fetchMetNoText('taf', ids)
+        ]);
+        if (metNoMetar.status === 'fulfilled' || metNoTaf.status === 'fulfilled') anyResponded = true;
+        if (metNoMetar.status === 'rejected') {
+            console.warn('[MeteoApp] MET Norway METAR falhou:', metNoMetar.reason?.message || metNoMetar.reason);
+        }
+        if (metNoTaf.status === 'rejected') {
+            console.warn('[MeteoApp] MET Norway TAF falhou:', metNoTaf.reason?.message || metNoTaf.reason);
+        }
+        {
+            const metars = metNoMetar.status === 'fulfilled'
+                ? parseMetNoLines(metNoMetar.value, 'METAR') : new Map();
+            const tafs = metNoTaf.status === 'fulfilled'
+                ? parseMetNoLines(metNoTaf.value, 'TAF') : new Map();
+            const found = pickStation(metars, tafs);
+            if (found) return { ...found, source: 'MET Norway' };
+        }
+
+        // 2) NOAA Aviation Weather Center — via leitor com CORS
+        const [noaaMetar, noaaTaf] = await Promise.allSettled([
+            fetchNoaaViaReader(NOAA_METAR_URL, ids),
+            fetchNoaaViaReader(NOAA_TAF_URL, ids)
+        ]);
+        if (noaaMetar.status === 'fulfilled' || noaaTaf.status === 'fulfilled') anyResponded = true;
+        if (noaaMetar.status === 'rejected') {
+            console.warn('[MeteoApp] NOAA METAR falhou:', noaaMetar.reason?.message || noaaMetar.reason);
+        }
+        if (noaaTaf.status === 'rejected') {
+            console.warn('[MeteoApp] NOAA TAF falhou:', noaaTaf.reason?.message || noaaTaf.reason);
+        }
+        {
+            const metars = noaaMetar.status === 'fulfilled'
+                ? normalizeNoaaReports(noaaMetar.value, 'METAR') : new Map();
+            const tafs = noaaTaf.status === 'fulfilled'
+                ? normalizeNoaaReports(noaaTaf.value, 'TAF') : new Map();
+            const found = pickStation(metars, tafs);
+            if (found) return { ...found, source: 'NOAA' };
+        }
+
+        // 3) VATSIM — fallback somente para METAR
+        try {
+            const metars = await fetchVatsimMetars(ids);
+            anyResponded = true;
+            const found = pickStation(metars, new Map());
+            if (found) return { ...found, source: 'VATSIM' };
+        } catch (e) {
+            console.warn('[MeteoApp] VATSIM METAR falhou:', e.message || e);
+        }
+
+        if (!anyResponded) throw new Error('Todos os provedores de METAR/TAF falharam.');
+        return null;
+    }
+
+    function setMetarTafStatus(text, variant = '', loading = false) {
+        const el = state.mtStatus;
+        if (!el) return;
+        el.className = 'metar-taf-status' + (variant ? ` is-${variant}` : '');
+        if (!text) {
+            el.textContent = '';
+            return;
+        }
+        if (loading) {
+            el.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>';
+            el.appendChild(document.createTextNode(text));
+        } else {
+            el.textContent = text;
+        }
+    }
+
+    function renderMetarTafCard(report, fullWidth = false) {
+        const isMetar = report.type === 'METAR';
+        const typeClass = isMetar ? 'metar' : 'taf';
+        const timeLabel = report.timeObj ? formatUtcDateTime(report.timeObj) : 'horário indisponível';
+        const roleLabel = isMetar ? 'Observação' : 'Emissão';
+        const colClass = fullWidth ? 'col-12' : 'col-12 col-lg-6';
+
+        let validityHtml = '';
+        if (!isMetar && report.validFrom && report.validTo) {
+            validityHtml = `
+                <div class="report-validity">
+                    <i class="bi bi-calendar-range"></i>
+                    Validade: ${escapeHtml(formatUtcShort(report.validFrom))} →
+                    ${escapeHtml(formatUtcShort(report.validTo))} UTC
+                </div>`;
+        }
+
+        return `
+            <div class="${colClass}">
+                <div class="metar-taf-card">
+                    <div class="card-header">
+                        <span class="report-type ${typeClass}">${isMetar ? 'METAR' : 'TAF'}</span>
+                        <span class="report-time">${roleLabel}: ${escapeHtml(timeLabel)}</span>
+                    </div>
+                    <div class="card-body">
+                        ${validityHtml}
+                        <div class="raw-text">${escapeHtml(report.rawText)}</div>
+                    </div>
+                </div>
+            </div>`;
+    }
+
+    /* ============================================================
+       Tradução literal de METAR/TAF para português
+       ============================================================ */
+
+    const METAR_WEATHER_PHEN = {
+        DZ: 'chuvisco', RA: 'chuva', SN: 'neve', SG: 'grãos de neve',
+        IC: 'cristais de gelo', PL: 'pelotas de gelo', GR: 'granizo',
+        GS: 'granizo pequeno', UP: 'precipitação desconhecida', BR: 'névoa úmida',
+        FG: 'nevoeiro', FU: 'fumaça', VA: 'cinzas vulcânicas', DU: 'poeira',
+        SA: 'areia', HZ: 'névoa seca', PY: 'spray marinho',
+        PO: 'redemoinhos de poeira', SQ: 'tempestade de vento',
+        FC: 'nuvem funil', SS: 'tempestade de areia', DS: 'tempestade de poeira'
+    };
+    const METAR_PHEN_RE = /DZ|RA|SN|SG|IC|PL|GR|GS|UP|BR|FG|FU|VA|DU|SA|HZ|PY|PO|SQ|FC|SS|DS/g;
+
+    function translateWeatherToken(tok) {
+        const m = /^([+-]|VC)?(MI|PR|BC|DR|BL|SH|TS|FZ)?((?:DZ|RA|SN|SG|IC|PL|GR|GS|UP|BR|FG|FU|VA|DU|SA|HZ|PY|PO|SQ|FC|SS|DS)+)?$/.exec(tok);
+        if (!m || (!m[2] && !m[3])) return null;
+        const intens = m[1];
+        const desc = m[2];
+        const phen = m[3] || '';
+        const names = (phen.match(METAR_PHEN_RE) || []).map(c => METAR_WEATHER_PHEN[c] || c);
+        const base = names.join(' e ');
+        let text;
+        if (desc === 'TS') {
+            text = base ? `trovoada com ${base}` : 'trovoada';
+        } else if (desc === 'SH') {
+            text = base ? `pancadas de ${base}` : 'pancadas';
+        } else if (desc === 'FZ') {
+            text = base ? `${base} congelante` : 'congelante';
+        } else if (desc === 'BC') {
+            text = base ? `${base} em bancos` : 'em bancos';
+        } else if (desc === 'DR') {
+            text = base ? `${base} baixo, soprado pelo vento` : 'baixo, soprado pelo vento';
+        } else if (desc === 'BL') {
+            text = base ? `${base} soprado pelo vento` : 'soprado pelo vento';
+        } else if (desc === 'MI') {
+            text = base ? `${base} raso` : 'raso';
+        } else if (desc === 'PR') {
+            text = base ? `${base} parcial` : 'parcial';
+        } else {
+            text = base;
+        }
+        if (intens === '-') text += ' fraca';
+        else if (intens === '+') text += ' forte';
+        else if (intens === 'VC') text += ' nas proximidades';
+        return text;
+    }
+
+    function translateCloudToken(tok) {
+        if (tok === 'NSC') return 'sem nuvens significativas';
+        if (tok === 'SKC' || tok === 'CLR') return 'céu limpo';
+        if (tok === 'NCD') return 'sem nuvens detectadas';
+        const m = /^(FEW|SCT|BKN|OVC|VV)(\d{3}|\/\/\/)(CB|TCU)?$/.exec(tok);
+        if (!m) return null;
+        const coverNames = {
+            FEW: 'poucas nuvens (1–2/8)',
+            SCT: 'nuvens esparsas (3–4/8)',
+            BKN: 'nuvens quebradas (5–7/8)',
+            OVC: 'céu encoberto (8/8)',
+            VV: 'visibilidade vertical'
+        };
+        let text;
+        if (m[2] === '///') {
+            text = `${coverNames[m[1]]} com altura desconhecida`;
+        } else {
+            const ft = parseInt(m[2], 10) * 100;
+            const meters = Math.round(ft * 0.3048);
+            text = `${coverNames[m[1]]} a ${ft} pés (${meters} m)`;
+        }
+        if (m[3] === 'CB') text += ', cumulonimbus';
+        if (m[3] === 'TCU') text += ', cumulus congestus';
+        return text;
+    }
+
+    function translateRvrToken(tok) {
+        const m = /^R(\d{2}[LRC]?)\/([MP]?)(\d{4}|\/\/\/\/)(?:V([MP]?)(\d{4}))?([UDN])?$/.exec(tok);
+        if (!m) return null;
+        const fmt = (pre, val) => {
+            const label = `${parseInt(val, 10)} m`;
+            if (pre === 'M') return `menor que ${label}`;
+            if (pre === 'P') return `maior que ${label}`;
+            return label;
+        };
+        let text = `alcance visual da pista ${m[1]}: `;
+        if (m[3] === '////') {
+            text += 'indisponível';
+        } else if (m[5]) {
+            text += `${fmt(m[2], m[3])} a ${fmt(m[4], m[5])}`;
+        } else {
+            text += fmt(m[2], m[3]);
+        }
+        if (m[6] === 'U') text += ', aumentando';
+        else if (m[6] === 'D') text += ', diminuindo';
+        else if (m[6] === 'N') text += ', estável';
+        return text;
+    }
+
+    function translateWindToken(tok) {
+        const m = /^(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(KT|MPS|KMH)$/.exec(tok);
+        if (!m) return null;
+        const dir = m[1];
+        const speed = parseInt(m[2], 10);
+        const gust = m[3] != null ? parseInt(m[3], 10) : null;
+        const units = { KT: ['nós', 1.852], MPS: ['m/s', 3.6], KMH: ['km/h', 1] };
+        const [unitLabel, factor] = units[m[4]];
+        if (dir === '000' && speed === 0 && gust == null) return 'vento calmo (0 nós)';
+        const dirText = dir === 'VRB'
+            ? 'direção variável'
+            : `${parseInt(dir, 10)}° (${degToCardinal(parseInt(dir, 10))})`;
+        let text = `vento de ${dirText} a ${speed} ${unitLabel}`;
+        if (m[4] !== 'KMH') text += ` (${Math.round(speed * factor)} km/h)`;
+        if (gust != null) text += `, com rajadas de ${gust} ${unitLabel}`;
+        return text;
+    }
+
+    function translateVisibilityToken(tok) {
+        if (tok === 'CAVOK') {
+            return 'CAVOK (visibilidade de 10 km ou mais, sem nuvens abaixo de 1500 m e sem fenômenos significativos)';
+        }
+        if (/^\d{4}$/.test(tok)) {
+            const meters = parseInt(tok, 10);
+            if (meters === 9999) return 'visibilidade de 10 km ou mais';
+            if (meters === 0) return 'visibilidade inferior a 50 m';
+            if (meters >= 1000) return `visibilidade de ${(meters / 1000).toLocaleString('pt-BR')} km (${meters} m)`;
+            return `visibilidade de ${meters} m`;
+        }
+        const m = /^(M|P)?(\d{1,2})?(?:(\d)\/(\d))?SM$/.exec(tok);
+        if (m && (m[2] || m[3])) {
+            let miles = 0;
+            if (m[2]) miles += parseInt(m[2], 10);
+            if (m[3]) miles += parseInt(m[3], 10) / parseInt(m[4], 10);
+            const km = (miles * 1.60934).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+            const label = `${miles.toLocaleString('pt-BR')} milhas (${km} km)`;
+            if (m[1] === 'M') return `visibilidade inferior a ${label}`;
+            if (m[1] === 'P') return `visibilidade superior a ${label}`;
+            return `visibilidade de ${label}`;
+        }
+        return null;
+    }
+
+    function parseMetarTemp(s) {
+        if (!s) return null;
+        const neg = s[0] === 'M';
+        const n = parseInt(neg ? s.slice(1) : s, 10);
+        if (!Number.isFinite(n)) return null;
+        return neg ? -n : n;
+    }
+
+    function translateTempToken(tok) {
+        const m = /^(M?\d{2})\/(M?\d{2})?$/.exec(tok);
+        if (!m) return null;
+        const t = parseMetarTemp(m[1]);
+        const d = m[2] ? parseMetarTemp(m[2]) : null;
+        if (t == null) return null;
+        if (d == null) return `temperatura ${t} °C`;
+        return `temperatura ${t} °C, ponto de orvalho ${d} °C`;
+    }
+
+    function translateReport(rawText) {
+        const text = String(rawText || '').replace(/\r/g, '').trim().replace(/=+\s*$/, '').trim();
+        if (!text) return '';
+        const tokens = text.split(/\s+/);
+        const phrases = [];
+        let i = 0;
+
+        if (/^(METAR|SPECI|TAF)$/i.test(tokens[i] || '')) i++;
+        while (tokens[i] && /^(AMD|COR)$/i.test(tokens[i])) {
+            const code = tokens[i].toUpperCase();
+            phrases.push(code === 'AMD' ? 'relatório emendado (AMD)' : 'relatório corrigido (COR)');
+            i++;
+        }
+        if (tokens[i] && /^[A-Z][A-Z0-9]{3}$/i.test(tokens[i])) {
+            phrases.push(`aeródromo ${tokens[i].toUpperCase()}`);
+            i++;
+        }
+
+        const dayTime = (dd, hh, mm) => `dia ${dd} às ${hh}:${mm} UTC`;
+        let inChangePeriod = false;
+
+        for (; i < tokens.length; i++) {
+            const tok = tokens[i].toUpperCase();
+
+            if (tok === 'RMK') {
+                const rest = tokens.slice(i + 1).join(' ');
+                phrases.push(rest ? `observações: ${rest}` : 'observações');
+                break;
+            }
+            if (tok === 'AUTO') { phrases.push('estação automática'); continue; }
+            if (tok === 'COR') { phrases.push('relatório corrigido (COR)'); continue; }
+            if (tok === 'AMD') { phrases.push('relatório emendado (AMD)'); continue; }
+            if (tok === 'NOSIG') { phrases.push('sem mudança significativa prevista'); continue; }
+            if (tok === 'NIL') { phrases.push('informação não disponível (NIL)'); continue; }
+            if (tok === 'NSW') { phrases.push('sem fenômenos meteorológicos significativos'); continue; }
+            if (tok === 'TEMPO') { phrases.push('mudança temporária'); inChangePeriod = true; continue; }
+            if (tok === 'BECMG') { phrases.push('mudança gradual'); inChangePeriod = true; continue; }
+            if (tok === 'INTER') { phrases.push('mudança intermitente'); inChangePeriod = true; continue; }
+            if (tok === 'CAVOK') { phrases.push(translateVisibilityToken(tok)); continue; }
+
+            let m = /^PROB(\d{2})$/.exec(tok);
+            if (m) { phrases.push(`probabilidade de ${parseInt(m[1], 10)}%`); inChangePeriod = true; continue; }
+
+            m = /^FM(\d{2})(\d{2})(\d{2})$/.exec(tok);
+            if (m) { phrases.push(`a partir do ${dayTime(m[1], m[2], m[3])}`); continue; }
+            m = /^TL(\d{2})(\d{2})(\d{2})$/.exec(tok);
+            if (m) { phrases.push(`até o ${dayTime(m[1], m[2], m[3])}`); continue; }
+            m = /^AT(\d{2})(\d{2})(\d{2})$/.exec(tok);
+            if (m) { phrases.push(`no ${dayTime(m[1], m[2], m[3])}`); continue; }
+
+            m = /^(\d{2})(\d{2})\/(\d{2})(\d{2})$/.exec(tok);
+            if (m) {
+                const prefix = inChangePeriod ? 'período de mudança' : 'validade';
+                phrases.push(`${prefix}: do dia ${m[1]} às ${m[2]}:00 UTC até o dia ${m[3]} às ${m[4]}:00 UTC`);
+                continue;
+            }
+
+            m = /^(TX|TN)(M?\d{2})\/(\d{2})(\d{2})Z$/.exec(tok);
+            if (m) {
+                const label = m[1] === 'TX' ? 'temperatura máxima prevista' : 'temperatura mínima prevista';
+                const val = parseMetarTemp(m[2]);
+                phrases.push(`${label} de ${val} °C no dia ${m[3]} às ${m[4]}:00 UTC`);
+                continue;
+            }
+
+            m = /^(\d{2})(\d{2})(\d{2})Z$/.exec(tok);
+            if (m) {
+                phrases.push(dayTime(m[1], m[2], m[3]));
+                continue;
+            }
+
+            m = /^(\d{3})V(\d{3})$/.exec(tok);
+            if (m) {
+                phrases.push(`vento variável entre ${parseInt(m[1], 10)}° e ${parseInt(m[2], 10)}°`);
+                continue;
+            }
+
+            m = /^WS(\d{3})\/(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(KT|MPS|KMH)$/.exec(tok);
+            if (m) {
+                const ft = parseInt(m[1], 10) * 100;
+                const windTok = `${m[2]}${m[3]}${m[4] ? 'G' + m[4] : ''}${m[5]}`;
+                phrases.push(`cisalhamento de vento a ${ft} pés: ${translateWindToken(windTok)}`);
+                continue;
+            }
+
+            let tr = translateWindToken(tok);
+            if (tr) { phrases.push(tr); continue; }
+
+            tr = translateRvrToken(tok);
+            if (tr) { phrases.push(tr); continue; }
+
+            if (/^RE[A-Z]{2,6}$/.test(tok)) {
+                const recent = translateWeatherToken(tok.slice(2));
+                if (recent) { phrases.push(`tempo recente: ${recent}`); continue; }
+            }
+
+            tr = translateWeatherToken(tok);
+            if (tr) { phrases.push(`tempo presente: ${tr}`); continue; }
+
+            tr = translateCloudToken(tok);
+            if (tr) { phrases.push(tr); continue; }
+
+            tr = translateVisibilityToken(tok);
+            if (tr) { phrases.push(tr); continue; }
+
+            tr = translateTempToken(tok);
+            if (tr) { phrases.push(tr); continue; }
+
+            if (/^QNH\d{4}$/.test(tok)) {
+                phrases.push(`pressão atmosférica (QNH) ${tok.slice(3)} hPa`);
+                continue;
+            }
+            if (/^Q\d{4}$/.test(tok)) {
+                phrases.push(`pressão atmosférica (QNH) ${tok.slice(1)} hPa`);
+                continue;
+            }
+            if (/^A\d{4}$/.test(tok)) {
+                const inhg = parseInt(tok.slice(1), 10) / 100;
+                const hpa = Math.round(inhg * 33.8639);
+                phrases.push(`pressão atmosférica (QNH) ${inhg.toFixed(2).replace('.', ',')} inHg (${hpa} hPa)`);
+                continue;
+            }
+            if (tok === 'WS') { phrases.push('cisalhamento de vento'); continue; }
+            if (tok === '$') { phrases.push('indica manutenção no equipamento'); continue; }
+
+            if (/^\/{3,}$/.test(tok)) {
+                phrases.push('dado não disponível');
+                continue;
+            }
+
+            phrases.push(`código não traduzido: ${tok}`);
+        }
+
+        return phrases.join('; ');
+    }
+
+    function setTranslationMessage(text, variant = '') {
+        const el = state.mtTranslation || $('#metarTranslation');
+        if (!el) return;
+        el.className = 'metar-translation-content' + (variant ? ` is-${variant}` : '');
+        el.textContent = text;
+    }
+
+    function renderMetarTranslation(metar, taf) {
+        const el = state.mtTranslation || $('#metarTranslation');
+        if (!el) return;
+        const blocks = [];
+        for (const rep of [metar, taf]) {
+            if (!rep) continue;
+            const tagClass = rep.type === 'METAR' ? 'metar' : 'taf';
+            blocks.push(`
+                <div class="metar-translation-block">
+                    <span class="translation-tag ${tagClass}">${escapeHtml(rep.type)}</span>
+                    <span>${escapeHtml(translateReport(rep.rawText))}</span>
+                </div>`);
+        }
+        if (!blocks.length) {
+            setTranslationMessage('Tradução indisponível: METAR/TAF não capturado para este local.', 'warning');
+            return;
+        }
+        el.className = 'metar-translation-content';
+        el.innerHTML = blocks.join('');
+    }
+
+    function renderMetarTaf({ station, metar, taf, source }) {
+        const meta = [];
+        if (station.municipality) meta.push(station.municipality);
+        meta.push(`a ${formatDistance(station.distanceKm)} do local`);
+
+        state.mtStation.style.display = '';
+        state.mtStation.innerHTML = `
+            <span class="airport-code">${escapeHtml(station.icao)}</span>
+            <div class="airport-info">
+                <div class="airport-name">${escapeHtml(station.name)}</div>
+                <div class="airport-meta">${escapeHtml(meta.join(' • '))}</div>
+            </div>`;
+        state.mtSource.textContent = `Fonte: ${source}`;
+        renderMetarTranslation(metar, taf);
+
+        const both = Boolean(metar && taf);
+        const cards = [];
+        if (metar) cards.push(renderMetarTafCard(metar, !both));
+        if (taf) cards.push(renderMetarTafCard(taf, !both));
+        state.mtCards.innerHTML = cards.join('');
+
+        if (!metar) setMetarTafStatus('METAR não disponível para este aeroporto.', 'warning');
+        else if (!taf) setMetarTafStatus('TAF não disponível para este aeroporto.', 'warning');
+        else setMetarTafStatus('');
+    }
+
+    async function loadNearestMetarTaf() {
+        if (!state.mtPanel) setupMetarTaf();
+        if (state.lat == null || state.lon == null) {
+            state.mtPanel.style.display = 'none';
+            return;
+        }
+
+        const seq = ++state.mtReqSeq;
+        state.mtPanel.style.display = '';
+        state.mtStation.style.display = 'none';
+        state.mtStation.innerHTML = '';
+        state.mtCards.innerHTML = '';
+        state.mtSource.textContent = '';
+        setMetarTafStatus('Localizando o aeroporto mais próximo...', '', true);
+        setTranslationMessage('Aguardando captura do METAR/TAF...');
+
+        const candidates = findNearestAirports(state.lat, state.lon, 12);
+        if (!candidates.length) {
+            setMetarTafStatus('Base de aeroportos indisponível.', 'error');
+            setTranslationMessage('Tradução indisponível: base de aeroportos não carregada.', 'error');
+            return;
+        }
+
+        try {
+            const result = await fetchReportsForCandidates(candidates);
+            if (seq !== state.mtReqSeq) return;
+            if (!result) {
+                const nearest = candidates[0];
+                setMetarTafStatus(
+                    `Nenhum METAR/TAF disponível para os aeroportos próximos. ` +
+                    `Mais próximo: ${nearest.name} (${nearest.icao}) — ${formatDistance(nearest.distanceKm)}.`,
+                    'warning'
+                );
+                setTranslationMessage('Tradução indisponível: nenhum METAR/TAF foi capturado para os aeroportos próximos.', 'warning');
+                return;
+            }
+            renderMetarTaf(result);
+        } catch (err) {
+            if (seq !== state.mtReqSeq) return;
+            console.error('[MeteoApp] METAR/TAF falhou:', err);
+            setMetarTafStatus('Não foi possível consultar METAR/TAF agora. Tente atualizar.', 'error');
+            setTranslationMessage('Tradução indisponível: não foi possível capturar o METAR/TAF agora.', 'error');
+        }
     }
 
     /* ---------- Inicialização ---------- */
@@ -991,6 +2071,8 @@ CONDIÇÕES DE VÔO: ${assessment.title.toUpperCase()} (${assessment.badge})
         $('#btnScreenshot').addEventListener('click', takeScreenshot);
         setupLocationInput();
         setupCodeOnModal();
+        setupMetarTaf();
+        setupFlightPlan();
     }
 
     return { init };
